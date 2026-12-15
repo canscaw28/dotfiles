@@ -95,3 +95,32 @@ if not parts:
     parts.append("all up to date")
 print(f"[INFO] macOS text replacements: {', '.join(parts)} ({len(triggers)} total triggers)")
 PYEOF
+
+# Writing the rows only flags them for iCloud (ZNEEDSSAVETOCLOUD); nothing uploads them until an app
+# asks the keyboard service to sync, so a new trigger never reached iOS. Ask it here.
+DB="$HOME/Library/KeyboardServices/TextReplacements.db"
+pending() { sqlite3 "$DB" "SELECT COUNT(*) FROM ZTEXTREPLACEMENTENTRY WHERE ZNEEDSSAVETOCLOUD = 1"; }
+if [[ "$(pending)" != 0 ]]; then
+    if ! command -v swift >/dev/null; then
+        echo "[SKIP] iCloud upload: swift not found; open System Settings > Keyboard > Text Replacements to sync"
+        exit 0
+    fi
+    swift - <<'SWIFTEOF' || true
+import Foundation
+guard let framework = Bundle(path: "/System/Library/PrivateFrameworks/KeyboardServices.framework"), framework.load(),
+      let storeClass = NSClassFromString("_KSTextReplacementClientStore") as? NSObject.Type else { exit(1) }
+let store = storeClass.init()
+let sync = NSSelectorFromString("requestSyncWithCompletionBlock:")
+guard store.responds(to: sync) else { exit(1) }
+let done = DispatchSemaphore(value: 0)
+// The block's arguments are private API, so it takes none
+let finished: @convention(block) () -> Void = { done.signal() }
+_ = store.perform(sync, with: finished)
+_ = done.wait(timeout: .now() + 30)
+SWIFTEOF
+    if [[ "$(pending)" == 0 ]]; then
+        echo "[INFO] Uploaded to iCloud"
+    else
+        echo "[WARN] $(pending) text replacement(s) not uploaded to iCloud yet; open System Settings > Keyboard > Text Replacements to sync"
+    fi
+fi
